@@ -1,0 +1,7 @@
+vendor_id,vendor_name,vendor_status,risk_status,registered_date
+VEN-001,Northwind Logistics Pvt Ltd,ACTIVE,LOW,2023-03-15
+VEN-002,BlueRidge Office Systems,ACTIVE,LOW,2023-07-01
+VEN-003,Silverline Precision Mfg,ACTIVE,MEDIUM,2024-02-10
+VEN-004,Crestwood Legacy Traders,INACTIVE,HIGH,2021-11-05
+VEN-005,HarborGate Former Supplies,INACTIVE,UNKNOWN,2022-05-20
+VEN-006,Apex Horizon Consulting,ACTIVE,MEDIUM,2024-09-12

@@ -84,7 +84,13 @@ VALID_INVESTIGATION_TRANSITIONS: dict[InvestigationStatus, frozenset[Investigati
             InvestigationStatus.FAILED,
         }
     ),
-    InvestigationStatus.NEEDS_REVIEW: frozenset(),
+    InvestigationStatus.NEEDS_REVIEW: frozenset(
+        {
+            InvestigationStatus.WAITING_FOR_APPROVAL,
+            InvestigationStatus.COMPLETED,
+            InvestigationStatus.FAILED,
+        }
+    ),
     InvestigationStatus.COMPLETED: frozenset(),
     InvestigationStatus.FAILED: frozenset(),
 }
