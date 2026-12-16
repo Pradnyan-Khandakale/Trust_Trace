@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TypedDict
 
 from trusttrace.domain.enums import (
+    ActionExecutionStatus,
     ApprovalStatus,
     ErrorCode,
     InvestigationDisposition,
@@ -55,6 +56,10 @@ class InvestigationGraphState(TypedDict, total=False):
     confidence: str | None
     unresolved_questions: list[str]
     approval_status: ApprovalStatus | None
+    execution_status: ActionExecutionStatus | None
+    approval_id: str | None
+    executed_note_id: str | None
+    approval_decision_reason: str | None
     pending_approval_action: ApprovedActionPayload | None
     final_report: InvestigationReport | None
     status: InvestigationStatus
@@ -104,6 +109,10 @@ def create_initial_state(
         confidence=None,
         unresolved_questions=[],
         approval_status=None,
+        execution_status=None,
+        approval_id=None,
+        executed_note_id=None,
+        approval_decision_reason=None,
         pending_approval_action=None,
         final_report=None,
         status=InvestigationStatus.CREATED,

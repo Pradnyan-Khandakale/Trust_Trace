@@ -22,6 +22,7 @@ from trusttrace.agent.routing import (
 from trusttrace.agent.state import InvestigationGraphState
 from trusttrace.agent.tools.registry import ToolRegistry
 from trusttrace.config.constants import DEFAULT_MAX_REPLANS, DEFAULT_MAX_TOOL_CALLS
+from trusttrace.infrastructure.database.repositories.approval_repository import ApprovalRepository
 from trusttrace.services.decision_engine import DecisionEngine
 from trusttrace.services.evidence_verifier import EvidenceVerifier
 from trusttrace.services.policy_engine import PolicyEngine
@@ -40,6 +41,8 @@ def build_investigation_graph(
     max_replans: int = DEFAULT_MAX_REPLANS,
     persist_audit: bool = False,
     persist_evidence: bool = False,
+    interrupt_on_approval: bool = False,
+    approval_repo: ApprovalRepository | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> StateGraph[InvestigationGraphState]:
     """Build the uncompiled TrustTrace bounded single-agent LangGraph workflow."""
@@ -54,6 +57,8 @@ def build_investigation_graph(
         max_replans=max_replans,
         persist_audit=persist_audit,
         persist_evidence=persist_evidence,
+        interrupt_on_approval=interrupt_on_approval,
+        approval_repo=approval_repo,
         clock=clock,
     )
 
@@ -134,6 +139,8 @@ def compile_investigation_graph(
     max_replans: int = DEFAULT_MAX_REPLANS,
     persist_audit: bool = False,
     persist_evidence: bool = False,
+    interrupt_on_approval: bool = False,
+    approval_repo: ApprovalRepository | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> CompiledStateGraph:
     """Build and compile the TrustTrace investigation graph with optional checkpointer injection."""
@@ -148,6 +155,8 @@ def compile_investigation_graph(
         max_replans=max_replans,
         persist_audit=persist_audit,
         persist_evidence=persist_evidence,
+        interrupt_on_approval=interrupt_on_approval,
+        approval_repo=approval_repo,
         clock=clock,
     )
     return builder.compile(checkpointer=checkpointer)

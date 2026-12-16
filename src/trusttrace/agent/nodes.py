@@ -5,10 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 
+from langgraph.types import interrupt
+
 from trusttrace.agent.providers.base import ModelProvider
 from trusttrace.agent.state import InvestigationGraphState, validate_agent_state
 from trusttrace.agent.tools.registry import ToolRegistry
 from trusttrace.domain.enums import (
+    ActionExecutionStatus,
+    ActionType,
     ApprovalStatus,
     ErrorCode,
     EvidenceSourceType,
@@ -18,7 +22,7 @@ from trusttrace.domain.enums import (
     ToolName,
 )
 from trusttrace.domain.exceptions import ModelProviderError
-from trusttrace.domain.models.approval import ApprovedActionPayload
+from trusttrace.domain.models.approval import ApprovalRequest, ApprovedActionPayload, CaseNote
 from trusttrace.domain.models.evidence import (
     EvidenceRecord,
     EvidenceReference,
@@ -30,6 +34,7 @@ from trusttrace.domain.models.investigation import InvestigationPlan, Investigat
 from trusttrace.domain.models.invoice import Invoice
 from trusttrace.domain.models.purchase_order import PurchaseOrder
 from trusttrace.domain.models.vendor import Vendor
+from trusttrace.infrastructure.database.repositories.approval_repository import ApprovalRepository
 from trusttrace.services.decision_engine import DecisionEngine, DecisionResult
 from trusttrace.services.evidence_verifier import EvidenceVerificationResult, EvidenceVerifier
 from trusttrace.services.policy_engine import PolicyEngine
@@ -105,6 +110,8 @@ class InvestigationNodes:
         max_replans: int,
         persist_audit: bool = False,
         persist_evidence: bool = False,
+        interrupt_on_approval: bool = False,
+        approval_repo: ApprovalRepository | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._provider = provider
@@ -117,6 +124,8 @@ class InvestigationNodes:
         self._max_replans = max_replans
         self._persist_audit = persist_audit
         self._persist_evidence = persist_evidence
+        self._interrupt_on_approval = interrupt_on_approval
+        self._approval_repo = approval_repo
         self._clock = clock or utc_now
 
     def parse_request(self, state: InvestigationGraphState) -> dict[str, object]:
@@ -541,25 +550,122 @@ class InvestigationNodes:
         else:
             next_status = InvestigationStatus.COMPLETED
 
+        updated_pending = state.get("pending_approval_action")
+        if updated_pending is not None:
+            updated_pending = updated_pending.model_copy(
+                update={"disposition": decision_result.disposition}
+            )
+
         return {
             "decision_result": decision_result,
             "decision": decision_result.disposition,
             "confidence": decision_result.confidence,
             "unresolved_questions": decision_result.unresolved_questions,
+            "pending_approval_action": updated_pending,
             "status": next_status,
             "current_step": "DECISION_GENERATOR",
         }
 
     def approval_gate(self, state: InvestigationGraphState) -> dict[str, object]:
-        """Pause consequential write operations pending explicit human approval (Phase 5)."""
+        """Pause consequential write operations pending explicit human approval."""
         questions = list(state.get("unresolved_questions", []))
-        questions.append(
-            "Case-note write operation is gated in PENDING approval status; "
-            "explicit reviewer approval is required before execution."
-        )
+
+        if not self._interrupt_on_approval:
+            questions.append(
+                "Case-note write operation is gated in PENDING approval status; "
+                "explicit reviewer approval is required before execution."
+            )
+            return {
+                "status": InvestigationStatus.WAITING_FOR_APPROVAL,
+                "approval_status": ApprovalStatus.PENDING,
+                "execution_status": ActionExecutionStatus.NOT_EXECUTED,
+                "approval_requested": True,
+                "current_step": "APPROVAL_GATE",
+                "unresolved_questions": list(dict.fromkeys(questions)),
+            }
+
+        pending_action = state.get("pending_approval_action")
+        interrupt_payload = {
+            "run_id": state["run_id"],
+            "case_id": state["case_id"],
+            "action_type": ActionType.CREATE_CASE_NOTE.value,
+            "pending_action": (
+                pending_action.model_dump(mode="json") if pending_action is not None else None
+            ),
+        }
+        resolution = interrupt(interrupt_payload)
+
+        # Always prefer authoritative persisted approval state over resume payload/checkpoint.
+        persisted_approval: ApprovalRequest | None = None
+        if self._approval_repo is not None:
+            if isinstance(resolution, dict) and resolution.get("approval_id"):
+                persisted_approval = self._approval_repo.get_by_id(str(resolution["approval_id"]))
+            if persisted_approval is None:
+                found = self._approval_repo.list_approvals(
+                    run_id=state["run_id"], page=1, page_size=20
+                ).items
+                if found:
+                    persisted_approval = found[0]
+
+        if persisted_approval is not None:
+            app_status = persisted_approval.approval_status
+            exec_status = persisted_approval.execution_status
+            app_id: str | None = persisted_approval.approval_id
+            reason = persisted_approval.decision_reason
+            note_id: str | None = None
+            if exec_status == ActionExecutionStatus.SUCCEEDED and self._approval_repo is not None:
+                notes = self._approval_repo.list_case_notes_by_case(state["case_id"])
+                matching = [n for n in notes if n.approval_id == persisted_approval.approval_id]
+                if matching:
+                    note_id = matching[0].note_id
+        elif isinstance(resolution, dict):
+            app_status = ApprovalStatus(str(resolution.get("approval_status", "PENDING")))
+            exec_status = ActionExecutionStatus(
+                str(resolution.get("execution_status", "NOT_EXECUTED"))
+            )
+            app_id = str(resolution["approval_id"]) if resolution.get("approval_id") else None
+            reason = (
+                str(resolution["decision_reason"])
+                if resolution.get("decision_reason") is not None
+                else None
+            )
+            note_id = str(resolution["note_id"]) if resolution.get("note_id") else None
+        else:
+            app_status = ApprovalStatus.PENDING
+            exec_status = ActionExecutionStatus.NOT_EXECUTED
+            app_id = None
+            reason = None
+            note_id = None
+
+        decision_disp = state.get("decision")
+        if app_status == ApprovalStatus.PENDING:
+            next_status = InvestigationStatus.WAITING_FOR_APPROVAL
+        elif exec_status == ActionExecutionStatus.FAILED:
+            next_status = InvestigationStatus.FAILED
+            questions.append(
+                f"Approval {app_id or ''} was granted, but case-note execution failed."
+            )
+        elif decision_disp in {
+            InvestigationDisposition.MISSING_EVIDENCE,
+            InvestigationDisposition.CONFLICTING_EVIDENCE,
+            InvestigationDisposition.REQUIRES_HUMAN_REVIEW,
+        }:
+            next_status = InvestigationStatus.NEEDS_REVIEW
+        else:
+            next_status = InvestigationStatus.COMPLETED
+
+        if app_status == ApprovalStatus.REJECTED:
+            questions.append(
+                f"Proposed case-note approval {app_id or ''} was REJECTED; no write occurred."
+            )
+
         return {
-            "status": InvestigationStatus.WAITING_FOR_APPROVAL,
-            "approval_status": ApprovalStatus.PENDING,
+            "status": next_status,
+            "approval_status": app_status,
+            "execution_status": exec_status,
+            "approval_id": app_id,
+            "executed_note_id": note_id,
+            "approval_decision_reason": reason,
             "approval_requested": True,
             "current_step": "APPROVAL_GATE",
             "unresolved_questions": list(dict.fromkeys(questions)),
@@ -641,14 +747,47 @@ class InvestigationNodes:
                 "current_step": "REPORT_GENERATOR",
             }
 
+        persisted_approval: ApprovalRequest | None = None
+        persisted_note: CaseNote | None = None
+        if self._approval_repo is not None:
+            approval_id = state.get("approval_id")
+            if approval_id:
+                persisted_approval = self._approval_repo.get_by_id(approval_id)
+            if persisted_approval is None and state.get("approval_requested"):
+                found = self._approval_repo.list_approvals(
+                    run_id=state["run_id"], page=1, page_size=20
+                ).items
+                if found:
+                    persisted_approval = found[0]
+            if persisted_approval is not None:
+                notes = self._approval_repo.list_case_notes_by_case(state["case_id"])
+                matching = [n for n in notes if n.approval_id == persisted_approval.approval_id]
+                if matching:
+                    persisted_note = matching[0]
+
         # Let provider phrase narrative without allowing it to change disposition or findings.
         try:
             narrative = self._provider.generate_report_narrative(decision_result, verification)
             extra_limitations = list(decision_result.limitations)
-            if state.get("approval_requested"):
-                extra_limitations.append(
-                    "Proposed case-note write operation is PENDING human approval; no case note was created."
-                )
+            if persisted_approval is None and state.get("approval_requested"):
+                app_stat = state.get("approval_status")
+                exec_stat = state.get("execution_status")
+                if app_stat == ApprovalStatus.REJECTED:
+                    extra_limitations.append(
+                        "Proposed case-note write operation was REJECTED; no case note was created."
+                    )
+                elif app_stat == ApprovalStatus.APPROVED and exec_stat == ActionExecutionStatus.SUCCEEDED:
+                    extra_limitations.append(
+                        f"Approved case note {state.get('executed_note_id') or ''} executed."
+                    )
+                elif app_stat == ApprovalStatus.APPROVED and exec_stat == ActionExecutionStatus.FAILED:
+                    extra_limitations.append(
+                        "Proposed case-note write operation was APPROVED, but execution FAILED."
+                    )
+                else:
+                    extra_limitations.append(
+                        "Proposed case-note write operation is PENDING human approval; no case note was created."
+                    )
             grounded_decision = decision_result.model_copy(
                 update={
                     "summary": narrative.executive_summary,
@@ -681,6 +820,8 @@ class InvestigationNodes:
             generated_at=self._clock(),
             provider=self._provider.provider_name,
             is_mock_mode=self._provider.is_mock_mode,
+            approval=persisted_approval,
+            case_note=persisted_note,
         )
 
         final_state = dict(state)
