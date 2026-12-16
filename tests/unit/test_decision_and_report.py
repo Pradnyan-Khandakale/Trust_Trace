@@ -210,6 +210,27 @@ def test_decision_engine_all_core_dispositions() -> None:
     )
     assert res_cancel.disposition is InvestigationDisposition.POLICY_VIOLATION
 
+    # 4b. Non-tolerance PolicyEvaluationResult.violation_detected maps to POLICY_VIOLATION, not DISCREPANCY_FOUND
+    pol_breach_only = PolicyEvaluationResult(
+        applicable_policy_ids=["POL-004"],
+        policy_versions=["1.0"],
+        tolerance_percentage=Decimal("2.00"),
+        variance_percentage=Decimal("0.0000"),
+        within_tolerance=True,
+        violation_detected=True,
+        reason="Procurement policy violation detected despite within-tolerance amount.",
+    )
+    res_breach = engine.decide(
+        invoice=inv,
+        purchase_order=po,
+        vendor=ven,
+        policy_result=pol_breach_only,
+        verification_result=verified,
+        variance=var_ok,
+        evidence_records=records,
+    )
+    assert res_breach.disposition is InvestigationDisposition.POLICY_VIOLATION
+
     # 5. MISSING_EVIDENCE (missing PO overrides inactive vendor for definitive claims)
     partial_ver = verified.model_copy(
         update={

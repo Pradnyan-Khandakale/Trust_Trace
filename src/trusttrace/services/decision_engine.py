@@ -381,12 +381,32 @@ class DecisionEngine:
             )
 
         # 9. Over-tolerance discrepancy (PRD AC-003).
-        if policy_result.within_tolerance is False or policy_result.violation_detected:
+        if policy_result.within_tolerance is False:
             recommendations.append(
                 f"Escalate invoice {invoice.invoice_id} variance for finance reviewer disposition."
             )
             return DecisionResult(
                 disposition=InvestigationDisposition.DISCREPANCY_FOUND,
+                is_definitive=True,
+                requires_human_review=True,
+                confidence=confidence_label,
+                summary=policy_result.reason,
+                findings=findings,
+                recommendations=recommendations,
+                unresolved_questions=list(dict.fromkeys(questions)),
+                limitations=limitations,
+                applicable_policy_ids=policy_result.applicable_policy_ids,
+                policy_versions=policy_result.policy_versions,
+                variance=variance,
+            )
+
+        # 10. Non-tolerance procurement policy breach.
+        if policy_result.violation_detected:
+            recommendations.append(
+                f"Escalate invoice {invoice.invoice_id} for procurement policy violation review."
+            )
+            return DecisionResult(
+                disposition=InvestigationDisposition.POLICY_VIOLATION,
                 is_definitive=True,
                 requires_human_review=True,
                 confidence=confidence_label,
